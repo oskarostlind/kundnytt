@@ -1,0 +1,151 @@
+{
+ "675216-2026": {
+  "publication-number": "675216-2026",
+  "publication-date": "2026-10-01+02:00",
+  "notice-title": {
+   "swe": "Sverige – Undervisning och utbildning – Inlästa läromedel",
+   "eng": "Sweden – Education and training services – Inlästa läromedel"
+  },
+  "notice-type": "can-standard",
+  "winner-identifier": [
+   "5563929578"
+  ],
+  "winner-name": {
+   "swe": [
+    "ILT Inläsningstjänst AB"
+   ]
+  },
+  "winner-selection-status": [
+   "selec-w"
+  ],
+  "organisation-identifier-tenderer": [
+   "5563929578"
+  ],
+  "organisation-name-tenderer": {
+   "swe": [
+    "ILT Inläsningstjänst AB"
+   ]
+  },
+  "organisation-name-buyer": {
+   "swe": [
+    "Skövde kommun"
+   ]
+  }
+ },
+ "675144-2026": {
+  "publication-number": "675144-2026",
+  "publication-date": "2026-10-01+02:00",
+  "notice-title": {
+   "swe": "Sverige – Fönsterputsning – Upphandling av lokalvårdstjänster till Stockholms stads kommunala skolor, område Innerstaden",
+   "eng": "Sweden – Window-cleaning services – Upphandling av lokalvårdstjänster till Stockholms stads kommunala skolor, område Innerstaden"
+  },
+  "notice-type": "can-standard",
+  "winner-selection-status": [
+   "clos-nw"
+  ],
+  "organisation-identifier-tenderer": [
+   "556241-4366",
+   "556421-5290",
+   "556448-1397",
+   "556551-7280",
+   "556515-9810",
+   "556355-1349",
+   "556732-1673",
+   "556555-5272",
+   "556169-6872",
+   "556576-3868",
+   "556079-8448"
+  ],
+  "organisation-name-tenderer": {
+   "swe": [
+    "Teknostäd AB",
+    "PMI Clean AB",
+    "Samhall Aktiebolag",
+    "Miljöpalatset AB",
+    "MIAB AB",
+    "SOL Facility Services",
+    "Hammarby Städkonsult AB",
+    "Forenede Service AB",
+    "Rengörare Näslund Aktiebolag",
+    "Basstäd i Stockholm AB",
+    "Kontorsstädning Aktiebolag"
+   ]
+  },
+  "organisation-name-buyer": {
+   "swe": [
+    "Utbildningsförvaltningen"
+   ]
+  }
+ },
+ "683787-2026": {
+  "winner-identifier": [
+   "559164-6814",
+   "556697-9281",
+   "556197-5714",
+   "556395-3016",
+   "556242-5883",
+   "NL.8077.48.833.B01"
+  ],
+  "notice-type": "can-standard",
+  "organisation-identifier-tenderer": [
+   "559164-6814",
+   "556535-4791",
+   "556697-9281",
+   "556641-5567",
+   "556197-5714",
+   "556395-3016",
+   "556242-5883",
+   "NL.8077.48.833.B01"
+  ],
+  "publication-number": "683787-2026",
+  "winner-selection-status": [
+   "clos-nw",
+   "clos-nw",
+   "clos-nw",
+   "clos-nw",
+   "selec-w",
+   "selec-w",
+   "selec-w",
+   "selec-w"
+  ],
+  "publication-date": "2026-10-05+02:00",
+  "organisation-name-tenderer": {
+   "swe": [
+    "Hörnhems AB",
+    "Lambes trading",
+    "Nya Eriksbo plantskola AB",
+    "Nya Rutbo Handelsträdgård AB",
+    "Stångby Plantskola AB",
+    "Trädgårdsgrossisten i Sverige AB",
+    "Tönnersjö Plantskola Aktiebolag",
+    "Verver Export bv"
+   ]
+  },
+  "winner-name": {
+   "swe": [
+    "Nya Eriksbo plantskola AB",
+    "Hörnhems AB",
+    "Nya Eriksbo plantskola AB",
+    "Verver Export bv"
+   ]
+  },
+  "organisation-name-buyer": {
+   "swe": [
+    "Upphandlingscenter Falun Borlänge-regionen",
+    "Avesta Industristad AB",
+    "AB Borlänge Energi",
+    "Falu kommun",
+    "Gamla Byn AB",
+    "Kopparstaden AB",
+    "Säters kommun",
+    "Avesta kommun",
+    "Borlänge kommun",
+    "AB Borlänge Elnät"
+   ]
+  },
+  "notice-title": {
+   "swe": "Sverige – Trädgårdsväxter och plantskoleprodukter – Växter",
+   "eng": "Sweden – Horticultural and nursery products – Växter"
+  }
+ }
+}

@@ -1,0 +1,18 @@
+# Radslut normaliseras till LF i historiken, oavsett vilket operativsystem
+# eller vilken editor som skrivit filen.
+#
+# Bakgrund: 2026-08-10 hade hela arbetstradet flippat till CRLF. `git status`
+# visade 118 andrade filer och 27 363 raders diff, nar den verkliga andringen
+# var 19 rader i en enda fil. Utan den har filen blir varje diff olaslig sa
+# snart nagon redigerar i ett Windows-verktyg -- och tva parallella sessioner
+# far konflikter i filer ingen av dem har rort.
+* text=auto eol=lf
+
+# Binart. Far aldrig radslutsbehandlas.
+*.xlsx binary
+*.ico  binary
+*.png  binary
+*.jpg  binary
+*.pdf  binary
+*.tgz  binary
+*.bundle binary

@@ -1,0 +1,66 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+
+# Hemligheter i andra former än .env. Den 12 augusti 2026 låg en riktig .env
+# inuti `_to_delete/kundnytt-src.tgz` — incheckad, på ett publikt repo, i tre
+# commits. `.env*` fångar inte en .env som ligger inuti ett arkiv, och inte
+# heller en kopia som råkar heta något annat. Därför de här raderna:
+# skräpmappen ignoreras i sin helhet, och arkiv checkas aldrig in.
+_to_delete/
+*.bundle
+*.tgz
+*.tar.gz
+*.zip
+env.backup*
+*.env.backup
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+/src/generated/prisma
+
+.vercel
+.env*
+
+# Skräp från redigering över nätverksmonterad disk (kan inte raderas härifrån)
+.fuse_hidden*
+src/lib/search/probe.test.ts
+
+# Lokala designprototyper med latsassdata om verkliga bolag - publiceras inte i det publika repot
+/prototyper/

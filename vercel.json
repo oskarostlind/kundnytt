@@ -1,0 +1,28 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/ingest",
+      "schedule": "*/2 21-23 * * *"
+    },
+    {
+      "path": "/api/cron/ingest",
+      "schedule": "*/2 0-4 * * *"
+    },
+    {
+      "path": "/api/cron/deliver",
+      "schedule": "0 5 * * *"
+    },
+    {
+      "path": "/api/cron/deliver",
+      "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/cron/deliver",
+      "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/cron/enrich",
+      "schedule": "30 4 * * *"
+    }
+  ]
+}

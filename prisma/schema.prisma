@@ -1,0 +1,1157 @@
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum NewsItemStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+}
+
+/**
+ * Hur hårt relevansfiltret ska sålla för en bevakning.
+ *
+ * Nivåerna styr **bara** det som är en bedömningsfråga. De hårda spärrarna —
+ * kurssidor, bolagsregister, artiklar om ett likanamnat utländskt bolag,
+ * artiklar vars enda koppling är att bolaget är publicist — gäller på alla
+ * nivåer. En sådan träff är inte en tveksam nyhet, den är inte en nyhet om
+ * bolaget alls, och då finns det inget att ställa in.
+ *
+ * `STRICT`   — bara affärshändelser. Sport och börskrönikor slängs, och en
+ *              artikel utan affärssignal sänks till "kanske relevant".
+ * `BALANCED` — förvalet. Sport och börskrönikor slängs inte, de sänks till
+ *              "kanske relevant" så att inget försvinner tyst.
+ * `OPEN`     — allt där bolaget är subjekt, inklusive sport. Rätt nivå för en
+ *              idrottsförening, där matchreferatet *är* nyheten.
+ */
+enum NewsSensitivity {
+  STRICT
+  BALANCED
+  OPEN
+}
+
+/**
+ * Prenumerationsplanerna. Talen — 50 respektive 200 bolag och priserna — bor i
+ * `lib/billing/plans.ts`, inte här: databasen vet *vilken* plan kontot har,
+ * koden vet vad planen innebär. Att ändra ett tak ska inte kräva en migration.
+ */
+enum Plan {
+  START
+  PROFFS
+}
+
+/**
+ * Hur brett en bevakning ska matcha — oskylt mot `NewsSensitivity`, som avgör
+ * hur hårt relevansfiltret sållar bland träffar som redan handlar om bolaget.
+ * Den här styr en helt annan fråga: räcker det att bolaget nämns, eller ska
+ * det gälla en affärshändelse?
+ *
+ * `BRED`   — förvalet, dagens beteende. Allt som passerar relevansfiltret.
+ * `SKARPT` — bara materiella bolagshändelser (förvärv, konkurs, varsel,
+ *            ledningsbyte, större avtal, kapitalanskaffning, expansion), se
+ *            `lib/search/materialEvent.ts`. Byggd för stora bolag vars namn
+ *            genererar mängder produkt- och kampanjnyheter.
+ */
+enum CompanyMatchMode {
+  BRED
+  SKARPT
+}
+
+/**
+ * Utfallet för bolaget i en avgjord upphandling, härlett ur TED av
+ * `lib/procurement/tedOutcome.ts`. NULL på rader sparade före 2026-11-30 —
+ * då räknades varje notis där bolaget stod i `winner-identifier` som en
+ * vinst, vilket inte stämde. NULL och UNKNOWN visas neutralt, aldrig som
+ * vinst.
+ */
+enum ProcurementOutcome {
+  WON
+  LOST
+  UNKNOWN
+}
+
+/**
+ * Vad en engångslänk är till för. Ligger i databasen och inte i URL:en,
+ * eftersom en länk som bär sitt eget ändamål också går att skriva om.
+ */
+enum AuthTokenPurpose {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+  EMAIL_CHANGE
+}
+
+/**
+ * Engångslänkar för verifiering, återställning och adressbyte.
+ *
+ * **Varför en tabell och inte en signerad token i URL:en.** Tjänsten använde
+ * först HMAC-tokens som bar allt de behövde — användar-id, måladress,
+ * utgångstid — direkt i länken. Det fungerade och krävde ingen migration, men
+ * det gav länkar som såg ut så här:
+ *
+ *   /byt-mejl?u=c615a1&e=ny@adress.se&x=1786190000000&t=9fad9685...
+ *
+ * Den formen är ett problem i sig. 2026-08-08 spärrade Chrome en av tjänstens
+ * egna inloggningslänkar med "Farlig webbplats" — en ny domän, en länk som kom
+ * via mejl, en lång hex-token och en mejladress i klartext i frågesträngen är
+ * exakt hur nätfiske ser ut. Domänen var inte spärrlistad; det var formen som
+ * larmade.
+ *
+ * Nu ligger allt utom en kort slumpsträng i databasen. Länken blir
+ * `/verifiera?t=<slump>` och avslöjar varken vem den gäller eller vad den gör.
+ *
+ * **Vi lagrar hashen, inte hemligheten.** `tokenHash` är SHA-256 av det som
+ * står i länken. Den som får läsa tabellen kan därför inte logga in som någon
+ * annan — samma skäl som att lösenord inte lagras i klartext. Uppslagningen
+ * hashar det inkommande värdet och slår på primärnyckeln.
+ */
+model AuthToken {
+  /// SHA-256 av hemligheten i länken. Aldrig hemligheten själv.
+  tokenHash  String           @id
+  userId     String
+  purpose    AuthTokenPurpose
+  /// Måladressen vid EMAIL_CHANGE. Null för övriga ändamål.
+  newEmail   String?
+  expiresAt  DateTime
+  /// Sätts när länken använts. En förbrukad länk går inte att spela om.
+  consumedAt DateTime?
+  createdAt  DateTime         @default(now())
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /**
+   * SHA-256 av den sexsiffriga koden, satt bara för EMAIL_VERIFICATION.
+   * Byggd 2026-08-14 eftersom en B2B-mottagares säkerhetslager
+   * karantänlägger transaktionsmejl med länk, och offret ser inget larm —
+   * bara att registreringen aldrig blir klar. En kod skriven för hand kräver
+   * ingen klickbar URL som ett filter kan fånga.
+   *
+   * Samma rad som `tokenHash` och inte en egen tabell: koden och länken är
+   * samma bekräftelse, bara två sätt att lösa in den, och en ny kod ska
+   * ogiltigförklara den gamla länken lika mycket som den gamla koden — se
+   * `createAuthToken`.
+   */
+  codeHash String?
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+
+  /// När kontot skapades. Tillkom med adminpanelen 2026-08-27 — tabellen hade
+  /// dittills ingen tidsstämpel alls, vilket gjorde "hur gammalt är kontot"
+  /// omöjligt att svara på.
+  ///
+  /// **För konton som fanns före kolumnen är värdet en uppskattning**, satt i
+  /// migrationen till `trialEndsAt - 14 dagar` (trialen startar vid
+  /// registreringen). För de konton vars trial i sin tur backfillades
+  /// 2026-08-10 pekar det på det datumet och inte på deras verkliga
+  /// registrering. Ett ungefärligt datum är mer användbart än inget, men det
+  /// ska inte förväxlas med ett exakt.
+  createdAt DateTime @default(now())
+  image         String?
+  accounts      Account[]
+  sessions      Session[]
+  companies     Company[]
+  authTokens    AuthToken[]
+
+  // Kö-arkitekturen. Ligger vid sidan av
+  // `companies` tills växlingen är gjord — steg A får inte röra det som
+  // fungerar.
+  watches       Watch[]
+  articleStates ArticleState[]
+  deliveries    Delivery[]
+
+  // Leveransminnet, se `DeliveredStory`. Kaskad av samma skäl som
+  // rapporterna nedan: vad ett konto fått mejlat är kontots egna uppgifter.
+  deliveredStories DeliveredStory[]
+
+  // Rapporter och tystade källor. Rapporten själv har
+  // ingen relation *tillbaka* till artikeln — men den har det till kontot,
+  // eftersom ett raderat konto ska ta sina rapporter med sig (GDPR).
+  reports      ArticleReport[]
+  mutedSources MutedSource[]
+
+  /**
+   * scrypt-hash enligt `lib/auth/password.ts`. Nullbar därför att kontot kan
+   * finnas innan ett lösenord satts — magisk länk skapade användare utan, och
+   * de behöver en väg in via återställning i stället för att låsas ute.
+   */
+  passwordHash String?
+
+  /**
+   * Satt när användaren avregistrerat sig från morgonmejlet. Nullbar utan
+   * default, så att befintliga och nya användare prenumererar som förval — att
+   * av misstag avregistrera någon är ett tystare fel än motsatsen.
+   *
+   * En tidsstämpel och inte en boolean: vid en klagan om "jag får fortfarande
+   * mejl" är frågan alltid *när* det stängdes av, inte om.
+   */
+  morningEmailOptOutAt DateTime?
+
+  /**
+   * Kontots förval för relevansfiltret. Gäller varje bevakning som inte satt
+   * en egen nivå.
+   *
+   * Icke-nullbar med default: en användare har alltid ett förval, och ett
+   * saknat sådant är inte ett meningsfullt tillstånd. `BALANCED` motsvarar
+   * beteendet före inställningen fanns, så migrationen ändrar ingens mejl.
+   */
+  newsSensitivity NewsSensitivity @default(BALANCED)
+
+  // --- Prenumeration (Stripe) ---------------------------------------------
+  //
+  // Stripe är sanningskällan för betalningen; de här fälten är en spegel som
+  // uppdateras av webhooken. Appen läser aldrig Stripe synkront för att avgöra
+  // vad ett konto får göra — ett Stripe-avbrott ska inte logga ut betalande
+  // kunder ur sina rättigheter.
+
+  /// Vald plan. Null = har aldrig prenumererat. Ligger kvar efter uppsägning
+  /// (rättigheterna styrs av `subscriptionStatus`), så att kontosidan kan säga
+  /// "din Start-prenumeration är avslutad" i stället för att spela ovetande.
+  plan Plan?
+
+  /// Stripes kund-id. Sätts vid första checkouten och återanvänds sedan, så
+  /// att en kund som säger upp och kommer tillbaka inte blir en dubblett i
+  /// Stripes register.
+  stripeCustomerId String? @unique
+
+  /// Aktiv (eller senast kända) prenumeration hos Stripe.
+  stripeSubscriptionId String? @unique
+
+  /// Stripes egen statussträng: active, past_due, canceled osv. Sträng och
+  /// inte enum — Stripe äger värdemängden, och en okänd status ska lagras som
+  /// den är, inte få migrationen att spricka.
+  subscriptionStatus String?
+
+  /// När innevarande betalperiod löper ut. Visas på kontosidan; används inte
+  /// för rättighetskontroll (det gör `subscriptionStatus`).
+  currentPeriodEnd DateTime?
+
+  /// Kampanjkoden kontot löste in, t.ex. "FORST50". Egen kolumn därför att
+  /// taket "de 50 första" räknas här — Stripes max_redemptions räknar per
+  /// kupong och vi har en kupong per plan.
+  campaign String?
+
+  /// När den kortfria provperioden löper ut. Sätts vid registreringen
+  /// (14 dagar, se `lib/billing/plans.ts`). Null på konton skapade innan
+  /// provperioden fanns och som redan hade prenumeration. Rättigheterna
+  /// avgörs av `effectiveCompanyLimit` — en aktiv prenumeration gör fältet
+  /// irrelevant, det nollas aldrig.
+  trialEndsAt DateTime?
+
+  // --- Gratis premium (komp) ----------------------------------------------
+  //
+  // Satt för hand från adminpanelen, aldrig av Stripe. Skilt från
+  // `plan`/`subscriptionStatus` med flit — se lib/admin/compPremium.ts för
+  // varför de fälten inte får handpåläggas. Rättigheten vägs in i
+  // `hasEntitlement`, `entitledUserOr` och `getPortfolioCapacity`; kontot
+  // behandlas som premium men syns aldrig som en betalande kund.
+
+  /// Vilken plan kontot fått gratis. Null = inget komp (normalfallet).
+  compPlan Plan?
+
+  /// När kompet upphör. **Null medan `compPlan` är satt betyder tills
+  /// vidare** — ett kompat partner- eller testkonto ska inte tyst sluta
+  /// fungera en morgon för att någon glömde förlänga.
+  compUntil DateTime?
+
+  /// Spårbarhet: när, av vem, och varför. Ren text — inget annat läser dem
+  /// än adminpanelen, och en främmande nyckel till admins konto hade bara
+  /// gjort en radering svårare utan att göra loggen sannare.
+  compGrantedAt DateTime?
+  compGrantedBy String?
+  compNote      String?
+
+  // --- Team ---------------------------------------------------------------
+
+  /// Teamet kontot tillhör. Null = enskilt konto (normalfallet). Medlemskap
+  /// ger rättigheter via teamets prenumeration i stället för kontots egen —
+  /// se `resolveTeamAccess` i lib/team/queries.ts. Sätts vid accepterad
+  /// inbjudan, nollas när medlemmen lämnar eller tas bort; kontot och dess
+  /// bevakningar består då men pausas tills egen plan finns.
+  teamId String?
+  team   Team?   @relation("TeamMembers", fields: [teamId], references: [id])
+
+  /// Teamet kontot äger, om något. En ägare är alltid också medlem.
+  ownedTeam Team? @relation("TeamOwner")
+
+  /// Adminpanelens användarlista sorterar nyast först och sidindelar på det.
+  @@index([createdAt])
+}
+
+/// Ett team: en faktura, en ägare, platser att fördela. Varje medlem har sin
+/// egen bolagslista; det som delas är betalningen och bolagspotten
+/// (`seats × TEAM_BOLAG_PER_PLATS`, först till kvarn).
+///
+/// Stripe-fälten är samma spegel-mönster som på User: webhooken skriver,
+/// appen läser aldrig Stripe synkront för rättigheter.
+model Team {
+  id   String @id @default(cuid())
+  name String
+
+  /// Ägaren. Exakt en, alltid medlem. Byts med överlåtelse, aldrig tom.
+  ownerId String @unique
+  owner   User   @relation("TeamOwner", fields: [ownerId], references: [id])
+
+  members User[]       @relation("TeamMembers")
+  invites TeamInvite[]
+
+  /// Antal betalda platser — spegel av prenumerationens quantity hos Stripe.
+  /// 0 tills första lyckade checkouten/fakturan synkats in.
+  seats Int @default(0)
+
+  stripeCustomerId     String?   @unique
+  stripeSubscriptionId String?   @unique
+  subscriptionStatus   String?
+  currentPeriodEnd     DateTime?
+
+  /// "charge_automatically" (kort) eller "send_invoice" (faktura, 14 dagar).
+  /// Visas på teamsidan så ägaren vet vilken väg betalningen går.
+  collectionMethod String?
+
+  createdAt DateTime @default(now())
+}
+
+/// En utestående inbjudan. Tar en plats tills den accepterats eller löpt ut —
+/// annars går det att bjuda in fler än man betalar för och städa i efterhand.
+/// Token lagras som SHA-256 av samma skäl som AuthToken: databasen ska inte
+/// innehålla något som ensamt räcker för att gå med i ett team.
+model TeamInvite {
+  id     String @id @default(cuid())
+  teamId String
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  /// Adressen som bjöds in. Accept kräver att den inloggades adress matchar.
+  email     String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@unique([teamId, email])
+  @@index([expiresAt])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model Company {
+  id                String             @id @default(cuid())
+  name              String
+  userId            String
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  /// När bolaget senast söktes igenom. Morgonkörningen tar äldst först, så att
+  /// inget bolag svälter när tidsbudgeten inte räcker till hela portföljen.
+  /// Null = aldrig sökt, och prioriteras därför högst.
+  lastCheckedAt     DateTime?
+  /**
+   * Egen filternivå för den här bevakningen. Null betyder "följ kontots
+   * förval" — och det är en verklig skillnad mot att kopiera in förvalet:
+   * bolag som aldrig ställts in ska följa med när förvalet ändras, medan de
+   * som ställts in för hand ska stå kvar.
+   *
+   * Det är också vad "använd för alla bolag" gör: den skriver ett värde på
+   * varje rad, och därefter följer inget bolag längre med automatiskt.
+   */
+  newsSensitivity   NewsSensitivity?
+  /**
+   * Hur brett bevakningen matchar. Icke-nullbar med default `BRED`: till
+   * skillnad från `newsSensitivity` finns inget kontoförval att ärva här,
+   * bara ett val per bolag — och `BRED` är beteendet som gällde innan
+   * inställningen fanns, så migrationen ändrar ingens mejl.
+   */
+  matchMode         CompanyMatchMode   @default(BRED)
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  newsItems         NewsItem[]
+  jobAds            JobAd[]
+  discoveredSources DiscoveredSource[]
+
+  // Berikningen — bolagsfakta och vunna upphandlingar, se CompanyProfile.
+  profile            CompanyProfile?
+  procurementNotices ProcurementNotice[]
+
+  @@unique([userId, name])
+  @@index([userId])
+  @@index([lastCheckedAt])
+}
+
+/**
+ * Bolagsfakta från externa register — berikningen bakom profilsidans faktaruta.
+ *
+ * En rad per bevakning (`companyId` är primärnyckel), inte per Subject, trots
+ * att två bevakningar av samma bolag då lagrar samma fakta två gånger. Skälet
+ * är detsamma som att `NewsItem` ligger kvar per bevakning tills steg E
+ * (gränssnittet läser `Article` direkt): profilsidan läser `Company`, och en
+ * berikning knuten till Subject hade krävt att UI:t växlar läsväg först.
+ * Dubbellagringen kostar några hundra byte per rad och försvinner med steg E.
+ *
+ * **Nästan allt är nullbart, och null betyder "inte hämtat ännu"** — inte
+ * "saknas hos källan". Skillnaden bärs av tidsstämplarna per källa:
+ * `bolagsverketAt` null = vi har aldrig frågat (nycklar saknas eller kön har
+ * inte hunnit), satt = fälten speglar källans svar den dagen, även om svaret
+ * var tomt. Profilsidan visar "hämtas i nästa nattkörning" respektive värdet
+ * eller ett streck utifrån den skillnaden.
+ *
+ * Källorna (genomgång aug 2026):
+ *  - Bolagsverkets värdefulla datamängder: avgiftsfritt sedan feb 2025, men
+ *    kräver kundanmälan → OAuth2 client credentials. Fälten fylls först när
+ *    `BOLAGSVERKET_CLIENT_ID`/`SECRET` finns i miljön.
+ *  - SCB:s företagsregister: storleksklass (aldrig exakt antal anställda) och
+ *    arbetsställen. Nytt API med API-nyckel från sep 2026 → `SCB_API_KEY`.
+ *  - TED och JobTech: nyckelfria, körs från dag ett.
+ *  - Logotyp: bolagets egen favicon via gissad domän — bättre täckning för
+ *    svenska småbolag än logo.dev, som också bara matchar på domän.
+ */
+model CompanyProfile {
+  companyId String  @id
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  /// Tio siffror utan bindestreck, Luhn-validerat (se lib/procurement/orgNumber).
+  /// Källan är i första hand JobTechs annonser — ett *verifierat* nummer
+  /// gratis för varje bolag som någon gång annonserat.
+  orgNumber String?
+  /// Var numret kom ifrån: "jobtech" | "scb" | "bolagsverket". Spårbarhet,
+  /// inte logik — men den skiljer ett nummer läst ur en jobbannons från ett
+  /// matchat fram på namn hos SCB, och den skillnaden vill man ha den dagen
+  /// ett nummer visar sig vara fel.
+  orgNumberSource String?
+
+  // --- Bolagsverket (värdefulla datamängder) -------------------------------
+  legalForm      String?
+  sniCode        String?
+  sniText        String?
+  /// Sätesort. Adressen därtill i `address` — skilda fält eftersom sätet är
+  /// det säljaren säger högt i telefon.
+  /// **Död sedan 2026-09-04.** Bolagsverkets API har inget sätesfält — en
+  /// sökning i hela OpenAPI-dokumentet ger noll träffar på säte, moms och
+  /// skatt. Kolumnen står kvar tom: att fälla en kolumn är en oåterkallelig
+  /// migration för att bli av med tre nullbara fält som inte kostar något.
+  /// Postorten i `address` är postort, inte säte.
+  seat           String?
+  address        String?
+  registeredAt   DateTime?
+  /// Källans egen statustext, t.ex. "Aktivt" eller avregistreringsorsaken.
+  registryStatus String?
+  /// Död sedan 2026-09-04, se `seat` ovan. Moms- och F-skattestatus kommer
+  /// inte från Bolagsverket — den vägen är Skatteverket, som inte är en av
+  /// källorna här.
+  vatRegistered  Boolean?
+  fTaxRegistered Boolean?
+
+  /// Bolagets egen verksamhetsbeskrivning, ordagrant från registret
+  /// ("Bedriva handel med cyklar och tillbehör till cyklar"). Den mening som
+  /// faktiskt säger vad bolaget gör — mer värd i ett säljsamtal än SNI-koden,
+  /// som är en statistisk etikett. Fritext och flerradig; visas bara när den
+  /// finns.
+  businessDescription String?
+  /// När Bolagsverket senast frågades. Null = aldrig (t.ex. nycklar saknas).
+  bolagsverketAt DateTime?
+
+  // --- SCB:s företagsregister ----------------------------------------------
+  //
+  // Det SCB tillför utöver Bolagsverket är storleksklass, arbetsställen och
+  // geografi. Juridisk form, adress och status hämtas redan från värdefulla
+  // datamängder och dupliceras med flit INTE här — två kolumner med samma
+  // uppgift ur två källor blir förr eller sedan två olika sanningar.
+  /// Storleksklass som text ("50–99 anställda") — SCB ger aldrig exakt tal.
+  employeeSizeClass String?
+  workplaceCount    Int?
+
+  // SNI lagras INTE härifrån. Bolagsverket lämnar redan `sniCode`/`sniText`
+  // ovan, och två kolumner med samma uppgift ur två källor blir förr eller
+  // senare två olika sanningar. Klienten läser ändå SCB:s SNI — den är
+  // användbar för att jämföra källorna när certifikatet väl är på plats —
+  // men bara det Bolagsverket saknar sparas.
+
+  /// Säteskommun och län. Den geografi Bolagsverkets postadress inte ger —
+  /// postorten är var posten går, kommunen är var bolaget hör hemma.
+  municipality String?
+  county       String?
+
+  scbAt DateTime?
+
+  // --- Webb och logotyp ----------------------------------------------------
+  /// Domän vi verifierat svarar, t.ex. "carstedts.se". Gissad ur
+  /// varumärkesledet; en gissning som inte svarade sparas aldrig.
+  website String?
+  /// Favicon-URL som <img src>. Härledd ur `website`.
+  logoUrl String?
+
+  // --- TED -----------------------------------------------------------------
+  /// När TED senast söktes. Styr sökfönstret: första körningen tar tre år
+  /// bakåt, därefter inkrementellt.
+  tedAt DateTime?
+
+  /// Senaste nyckelfria berikningskörningen. Kön tar null först, äldst sedan.
+  enrichedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([enrichedAt])
+}
+
+/**
+ * En vunnen offentlig upphandling ur TED, som rad i profilsidans faktaruta.
+ *
+ * Egen tabell och inte NewsItem-rader: till skillnad från en nyhet är
+ * kontraktet strukturdata — köpare och datum bär beskedet, och faktarutan
+ * ska kunna lista dem utan att gräva i en rubriksträng. Att tilldelningar
+ * *också* kan bli nyheter i morgonmejlet är en senare, separat koppling
+ * (parkerad i wip-2026-08-11) och blandas inte in här.
+ *
+ * Unikheten är `(companyId, publicationNumber)` — publiceringsnumret är TED:s
+ * stabila nyckel, URL:en är härledd ur det (se lib/procurement/tedNotice).
+ */
+model ProcurementNotice {
+  id        String  @id @default(cuid())
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  publicationNumber String
+  title             String
+  buyerName         String?
+  url               String
+  publishedAt       DateTime?
+  createdAt         DateTime  @default(now())
+  /// Vann, förlorade eller okänt — se `ProcurementOutcome`. NULL = äldre rad
+  /// som inte klassats än (backfill: /api/admin/procurement-outcome).
+  outcome           ProcurementOutcome?
+
+  @@unique([companyId, publicationNumber])
+  @@index([companyId, publishedAt])
+}
+
+model NewsItem {
+  id          String         @id @default(cuid())
+  companyId   String
+  title       String
+  snippet     String?
+  // Unik per bolag, inte globalt. Två användare som bevakar samma bolag — eller
+  // två bolag som nämns i samma artikel — ska båda få träffen. Med global
+  // unikhet vann den som råkade sparas först och den andra tystades av
+  // dedupliceringen utan spår.
+  url         String
+  publishedAt DateTime?
+  status      NewsItemStatus @default(PENDING)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  company     Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, url])
+  @@index([companyId])
+  @@index([status])
+}
+
+/**
+ * Jobbannons från Arbetsförmedlingens Platsbanken.
+ *
+ * Egen modell och inte en `NewsItem`, därför att fälten faktiskt används: ort
+ * och yrke är det som gör en annons till en expansionssignal, och de går inte
+ * att utläsa ur en rubriksträng.
+ */
+model JobAd {
+  id                 String    @id @default(cuid())
+  companyId          String
+  /// JobTechs annons-id. Unikhetsnyckel i stället för URL:en, som är härledd.
+  externalId         String
+  headline           String
+  employerName       String
+  workplaceName      String?
+  organizationNumber String?
+  occupation         String?
+  municipality       String?
+  region             String?
+  url                String
+  publishedAt        DateTime?
+  deadline           DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  company            Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  // Unikhet per bolag, av samma skäl som på NewsItem: två bevakningar av
+  // samma arbetsgivare ska båda få träffen.
+  @@unique([companyId, externalId])
+  @@index([companyId])
+  @@index([publishedAt])
+}
+
+model DiscoveredSource {
+  id         String   @id @default(cuid())
+  companyId  String
+  domain     String
+  isApproved Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, domain])
+  @@index([companyId])
+}
+
+/// Ett begärt inloggningsmejl. Finns bara för att kunna räkna dem.
+///
+/// Utan tak kan vem som helst utlösa obegränsat många magiska länkar till
+/// vilken adress som helst — både ett sätt att spamma en tredje part som
+/// aldrig bett om något, och ett sätt att bränna mejlkvoten så att riktiga
+/// användare inte kan logga in.
+///
+/// Egen tabell i stället för att räkna `VerificationToken`: de raderas när de
+/// förbrukas, så de som faktiskt användes hade räknats bort — och det är
+/// precis de legitima försöken.
+model LoginAttempt {
+  id         String   @id @default(cuid())
+  /// Normaliserad mejladress, gemener och trimmad.
+  identifier String
+  createdAt  DateTime @default(now())
+
+  @@index([identifier, createdAt])
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Kö-arkitekturen — steg A: nya tabeller bredvid de gamla
+//
+// Tabellerna nedan ligger *vid sidan av* `Company`, `NewsItem` och `JobAd`.
+// Ingenting läser dem ännu. Det är avsiktligt: en migration som både lägger
+// till och tar bort går inte att backa, och den här ska gå att backa genom att
+// tömma tre tabeller.
+//
+// Delningen som gör allt annat möjligt: `Company` är idag två saker samtidigt
+// — *bolaget vi söker på* och *användarens bevakning av det*. Med en användare
+// är det samma sak. Med hundra är det inte det, och sammanblandningen betyder
+// att samma bolag söks om en gång per kund.
+// ---------------------------------------------------------------------------
+
+/**
+ * Bolaget vi söker på, och kö-enheten i morgonarbetet.
+ *
+ * En rad är ett arbete per dygn, oavsett hur många som bevakar bolaget. Det är
+ * hela poängen med att skilja den här tabellen från `Watch`.
+ *
+ * **Nyckeln är `companyMatchKey()`** ur `lib/import/normalizeCompanyName.ts` —
+ * bolagsform bort, gemener, skiljetecken till mellanslag. Den funktionen finns
+ * redan och används av importen för att slippa dubbletter inom en fil; här
+ * befordras den från jämförelsehjälp till primärnyckel i domänen.
+ *
+ * Invändningen att två *olika* bolag kan få samma nyckel är verklig men kostar
+ * inget nytt: två "Nordic Service AB" i olika städer får redan idag identiska
+ * sökfrågor, eftersom frågan byggs ur namnet. Att slå ihop dem här ändrar inte
+ * vad någon får i mejlet. Blir det ett problem är svaret organisationsnummer,
+ * inte en sämre nyckel.
+ */
+model Subject {
+  id String @id @default(cuid())
+
+  /// Jämförelsenyckeln. Två bevakningar med samma nyckel är ett arbete.
+  key String @unique
+
+  /// Namnet sökfrågorna byggs av — första inmatade stavningen. `Watch.label`
+  /// bär användarens egen, som kan skilja sig i skiftläge och bolagsform.
+  displayName String
+
+  createdAt DateTime @default(now())
+
+  // --- kö-tillstånd ---
+
+  /// När bolaget tidigast ska sökas igen. Kön sorterar på den här, och den är
+  /// därmed också kadensratten: ett bolag som inte gett en artikel på länge
+  /// kan sättas på +48 h i stället för +24 h utan att någon märker det.
+  nextDueAt DateTime @default(now())
+
+  lastFetchedAt DateTime?
+
+  /// Lease, inte lås. Sätts när en körning tar bolaget och nollas när den är
+  /// klar. En krashad körning släpper sitt anspråk genom att leaset går ut —
+  /// till skillnad från `Company.lastCheckedAt`, som ligger kvar oförändrad
+  /// och bara råkar fungera för att ingenting kör parallellt idag.
+  claimedAt DateTime?
+  claimedBy String?
+
+  /// Backoff. `nextDueAt = now() + 2^failureCount timmar`, tak ett dygn. Ett
+  /// bolag vars källor stryper oss ska backa undan, inte dra ner varje batch
+  /// varje natt.
+  failureCount Int     @default(0)
+  lastError    String?
+
+  watches  Watch[]
+  articles Article[]
+  jobs     JobPosting[]
+
+  /// Sammansatt och inte två index: kö-frågan filtrerar på båda kolumnerna i
+  /// samma `WHERE`, och det är den enda frågan som är het här.
+  @@index([nextDueAt, claimedAt])
+}
+
+/**
+ * Att en användare bevakar ett bolag.
+ *
+ * Bär användarens egen stavning, eftersom den är det som visas i gränssnittet
+ * och i mejlet. Två användare kan skriva "Bergas i Ljusdal AB" och "Bergas i
+ * Ljusdal" och båda ska se sin egen variant — men det är ett arbete.
+ */
+model Watch {
+  id        String @id @default(cuid())
+  userId    String
+  subjectId String
+
+  /// Användarens egen stavning.
+  label String
+
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subject Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, subjectId])
+  @@index([userId])
+  @@index([subjectId])
+}
+
+/**
+ * En artikel om ett bolag.
+ *
+ * Hör till bolaget och inte till bevakningen, alltså **en rad oavsett hur
+ * många som bevakar**. Det är skillnaden mot `NewsItem`, som är unik per
+ * `(companyId, url)` och därför lagrar samma artikel en gång per kund.
+ *
+ * Den unikheten var rätt beslut 2026-08-07: med global unikhet
+ * vann den som sparades först och den andra tystades utan spår. Men rätt svar
+ * på det problemet är att artikeln hör till bolaget — inte att den kopieras.
+ */
+model Article {
+  id        String @id @default(cuid())
+  subjectId String
+
+  url         String
+  title       String
+  snippet     String?
+  publishedAt DateTime?
+
+  /// Sant när artikeln namnger bolaget, alltså `highConfidence` i
+  /// `relevance.ts`. Förberäknas vid insamlingen i stället för att härledas om
+  /// vid varje leverans: samma artikel går nu till flera mottagare, och
+  /// bedömningen är densamma för alla.
+  confident Boolean @default(false)
+
+  /// Artikelverifieringen (2026-11-30, se lib/ingest/bodyVerification.ts):
+  /// när artikelsidan prövades, och domen — NAMED | TOWN | UNREADABLE |
+  /// ABSENT. Null = aldrig prövad. Finns för att samma artikel inte ska
+  /// hämtas två gånger, och för att leveransen ska kunna se *varför* en
+  /// namnlös rubrik blev `confident`. Sträng och inte enum: domarna är
+  /// fler än en gång på väg att bli fler, och en enum-ändring är en migration.
+  bodyCheckedAt DateTime?
+  bodyVerdict   String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  subject Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  states ArticleState[]
+
+  @@unique([subjectId, url])
+  /// Sorterad på createdAt eftersom leveransen frågar "vad tillkom efter
+  /// förra mejlet för de här bolagen" — aldrig på id.
+  @@index([subjectId, createdAt])
+  /// Ortsreserven frågar "finns samma adress under något annat bolag", och
+  /// leveransen "vilka av de här adresserna är verifierade" — båda på url
+  /// ensam, som unikhetsnyckeln ovan inte täcker (den börjar på subjectId).
+  @@index([url])
+}
+
+/**
+ * Användarens omdöme om en delad artikel.
+ *
+ * Egen tabell därför att artikeln nu är gemensam: en användare som avfärdar en
+ * träff får inte dölja den för alla andra som bevakar samma bolag.
+ *
+ * **Frånvaro av rad betyder `PENDING`.** Raden skapas först när någon faktiskt
+ * bedömer artikeln. Alternativet — en rad per användare och artikel vid
+ * insamlingen — skulle vara hundra rader per artikel varav nittionio aldrig
+ * ändras, och det är precis den sortens tabell som blir dyrast först.
+ */
+model ArticleState {
+  userId    String
+  articleId String
+
+  status    NewsItemStatus
+  updatedAt DateTime       @updatedAt
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  article Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, articleId])
+  @@index([articleId])
+}
+
+/**
+ * Jobbannons, knuten till bolaget i stället för till bevakningen.
+ *
+ * Egen tabell och inte en nullbar `subjectId` på `JobAd`: unikheten är
+ * `(externalId, bolag)`, och två kunder som bevakar samma arbetsgivare har
+ * redan var sin rad med samma `externalId`. Att fylla i en delad `subjectId`
+ * på dem skulle krocka med sin egen unikhetsregel mitt i backfillen.
+ *
+ * Fälten är identiska med `JobAd` så att `persistJobAds` kan flyttas över utan
+ * att röra något annat.
+ */
+model JobPosting {
+  id        String @id @default(cuid())
+  subjectId String
+
+  /// JobTechs annons-id. Unikhetsnyckel i stället för URL:en, som är härledd.
+  externalId         String
+  headline           String
+  employerName       String
+  workplaceName      String?
+  organizationNumber String?
+  occupation         String?
+  municipality       String?
+  region             String?
+  url                String
+  publishedAt        DateTime?
+  deadline           DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  subject Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([subjectId, externalId])
+  @@index([subjectId, createdAt])
+  @@index([publishedAt])
+}
+
+/**
+ * Ett morgonmejl, som rad i databasen.
+ *
+ * Finns av två skäl, och det andra är det som är lätt att missa.
+ *
+ * 1. **Omkörning ska vara ofarlig.** `@@unique([userId, runDate])` gör att en
+ *    leverans som körs om inte kan mejla två gånger. Raden skapas *före*
+ *    utskicket, inte efter.
+ *
+ * 2. **En missad morgon får inte tappa sina artiklar.** `sinceAt` ärvs från
+ *    föregående leverans `coveredUntil`. Utan det blir mejlet "artiklar sedan
+ *    igår kl 06", och en morgon som fallerade betyder att den dagens artiklar
+ *    aldrig når någon. Med det blir nästa morgon automatiskt bredare.
+ */
+model Delivery {
+  id     String @id @default(cuid())
+  userId String
+
+  /// Datumet mejlet gäller, i Europe/Stockholm.
+  runDate DateTime @db.Date
+
+  /// Fönstret mejlet täcker, halvöppet: `sinceAt < createdAt <= coveredUntil`.
+  sinceAt      DateTime
+  coveredUntil DateTime
+
+  status DeliveryStatus @default(PENDING)
+
+  articleCount Int @default(0)
+  jobAdCount   Int @default(0)
+
+  /// Mejlleverantörens id, för spårning i Resends logg.
+  providerId String?
+  error      String?
+
+  /// Samma lease-mönster som `Subject`, så att leveransen kan delas över flera
+  /// körningar när mottagarna blir fler än en funktion hinner med.
+  claimedAt DateTime?
+
+  sentAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, runDate])
+  @@index([status, claimedAt])
+}
+
+/**
+ * Leveransminnet: vilka berättelser en mottagare redan fått mejlade.
+ *
+ * Samma händelse kan annars mejlas flera dagar i rad till samma mottagare.
+ * Dedupen och klustringen i `runMorningDelivery` ser bara en
+ * morgons urval; en ny redaktions vinkel på gårdagens nyhet är en ny
+ * `NewsItem`-rad i ett nytt fönster och passerar dem båda. Den här tabellen är
+ * det som minns över morgnarna. Jämförelsen bor i `deliveredMemory.ts`.
+ *
+ * Skrivs **först när mejlet faktiskt gått** (status SENT). En morgon som
+ * fallerade har inte visat något, och att minnas den vore att tysta en nyhet
+ * mottagaren aldrig sett.
+ *
+ * Kopia av vad som visades, inte relation till `NewsItem`: raden ska gå att
+ * jämföra mot även efter att bevakningen och dess poster raderats och lagts
+ * till igen. Rensas efter minnesfönstret plus marginal i samma körning som
+ * skriver den.
+ */
+model DeliveredStory {
+  id     String @id @default(cuid())
+  userId String
+
+  /// `companyMatchKey()` av bolagsnamnet — "samma bolag" i minnets mening,
+  /// tålig mot att användaren stavat om bevakningen mellan två morgnar.
+  companyKey  String
+  /// Namnet som det stod i mejlet. Behövs för att ta bort bolagets egna ord
+  /// ur entitetsjämförelsen, se `significantEntities`.
+  companyName String
+
+  title String
+  url   String
+
+  /// Mejlets sektion: NYHETER, KANSKE eller BAKGRUND. Sträng och inte enum,
+  /// så att en ny sektion inte kräver en migration.
+  section String
+
+  /// Morgonens `Delivery`-rad. Vanlig kolumn utan främmande nyckel — raden
+  /// rensas på ålder ändå, och unikheten nedan är omkörningsspärren.
+  deliveryId  String
+  deliveredAt DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// En omkörning av samma leverans får inte dubbelskriva.
+  @@unique([deliveryId, url])
+  /// Leveransens enda läsfråga: "vad har den här mottagaren fått senaste N dagarna".
+  @@index([userId, deliveredAt])
+  /// Städningen.
+  @@index([deliveredAt])
+}
+
+/**
+ * Träffar relevansfiltret avvisade, sparade i 30 dagar för granskning.
+ *
+ * `filterAndRankHits` räknar ut avvisningarna (adress, rubrik, orsak), men
+ * fram till 2026-11-30 kastades de och bara räkneverken loggades — det gick
+ * alltså inte att se vad filtret missar, bara hur mycket. En nyhet som aldrig
+ * kommer fram lämnar inget spår; den här tabellen är spåret.
+ *
+ * Nyckeln är `subjectKey` (`companyMatchKey()`) och inte en främmande nyckel
+ * till `Subject`: den gamla insamlingsvägen (`runCompanyDiscovery`) känner
+ * bara bevakningens `Company`-rad, och nyckeln är det båda vägarna har.
+ * Ingenting läser raderna i drift — de finns för adminvyn
+ * (`/api/admin/rejected-hits`) och rensas efter `REJECTED_HIT_RETENTION_DAYS`.
+ */
+model RejectedHit {
+  id          String @id @default(cuid())
+  subjectKey  String
+  companyName String
+
+  url   String
+  title String
+
+  /// Orsaken ordagrant ur `scoreHit`, t.ex. "foreign-market" eller
+  /// "off-topic-sport".
+  reason String
+
+  /// Normaliserad värd utan www. Null när adressen inte gick att tolka.
+  sourceDomain String?
+
+  createdAt DateTime @default(now())
+
+  /// Samma avvisning varje natt ska vara en tyst nolla, inte en ny rad.
+  @@unique([subjectKey, url])
+  @@index([createdAt])
+  @@index([reason])
+}
+
+/// `SKIPPED` är inte ett fel: användaren hade inga nya träffar, eller har
+/// avregistrerat sig. Skilj det från `FAILED`, annars larmar en lugn morgon.
+enum DeliveryStatus {
+  PENDING
+  SENT
+  SKIPPED
+  FAILED
+}
+
+// ---------------------------------------------------------------------------
+// Rapportera en felaktig träff
+// ---------------------------------------------------------------------------
+
+/**
+ * Varför användaren rapporterade en träff.
+ * Värdemängden är vald efter vad varje anledning kan **leda till för åtgärd**
+ * i `relevance.ts`, inte efter vad som känns naturligt att klaga på. En
+ * anledning som inte kan bli en regel är en anledning som bara samlar damm.
+ */
+enum ReportReason {
+  /// Handlar om ett annat bolag med liknande namn. Namnmatchningens problem.
+  WRONG_COMPANY
+  /// Rätt bolag, men inget användaren vill väckas av. Känslighetsnivåernas.
+  NOT_RELEVANT
+  /// Gammal artikel som såg färsk ut. Datumtolkningens, eller en kurssida.
+  OLD_NEWS
+  /// Trasig länk eller betalvägg. Domänens värde, oavsett innehållet.
+  BROKEN_LINK
+  /// Källan är skräp. Kandidat för BLOCKED_DOMAINS.
+  SPAM_SOURCE
+  /// Något annat. Läses för hand i fritexten.
+  OTHER
+}
+
+/**
+ * En rapporterad träff.
+ * **Bär en kopia av vad användaren såg, och `newsItemId` är en vanlig sträng
+ * utan relation.** Det ser slarvigt ut och är avsiktligt: `NewsItem` raderas
+ * kaskadvis när bevakningen tas bort, och den användare som tar bort ett bolag
+ * för att träffarna var värdelösa är precis den vars rapporter är mest värda
+ * att läsa. En främmande nyckel hade raderat bevisen samtidigt med det de
+ * handlar om.
+ * `articleId` står tomt tills gränssnittet växlat till `Article` (steg E).
+ * Fältet finns redan nu så att rapporter före och efter växlingen ligger i
+ * samma tabell och går att aggregera tillsammans.
+ */
+model ArticleReport {
+  id     String       @id @default(cuid())
+  userId String
+  reason ReportReason
+
+  /// Användarens egna ord. Finns på alla anledningar, inte bara OTHER:
+  /// kategorin är vad som går att aggregera, fritexten är vad som går att
+  /// förstå. Kapas i `submitReport` innan den sparas.
+  note String?
+
+  // --- kopian av vad som visades -------------------------------------------
+
+  articleUrl   String
+  articleTitle String
+
+  /// Normaliserad värd utan www. Det aggregeringen grupperar på, och därför
+  /// det enda fältet i tabellen som har ett eget index. Null när adressen
+  /// inte gick att tolka.
+  sourceDomain String?
+
+  /// Bolagsnamnet som det stod i användarens bevakning.
+  companyName String
+
+  /// `companyMatchKey()` av samma namn, så att rapporter om samma bolag från
+  /// olika konton går att lägga ihop trots olika stavning.
+  subjectKey String?
+
+  // --- var posten satt, som spår och inte som relation ---------------------
+
+  newsItemId String?
+  articleId  String?
+
+  createdAt DateTime @default(now())
+
+  /// Satt när jag som admin faktiskt gjort något av rapporten. Finns för att
+  /// samma domän inte ska utredas två gånger — inte för att stänga ett ärende
+  /// gentemot användaren, som aldrig får något svar och inte lovas något.
+  reviewedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Sammansatt: adminvyns enda heta fråga är "vad rapporteras om den här
+  /// domänen, uppdelat på anledning".
+  @@index([sourceDomain, reason])
+  @@index([userId, createdAt])
+  @@index([reviewedAt])
+}
+
+/**
+ * En källa användaren valt att inte se.
+ * **Per användare, aldrig globalt.** `Article` är gemensam för alla som
+ * bevakar samma bolag, så filtreringen sker vid läsning och leverans — efter
+ * delningspunkten. En tystning placerad i insamlingen hade låtit en användares
+ * omdöme radera en annans nyheter.
+ * Skapas bara på uttryckligt val i rapportpanelen, aldrig av en tröskel.
+ * Skälet: en nyhet som aldrig kommer fram lämnar inget spår,
+ * och "du tystade den källan den 11 augusti" är bara ett svar om användaren
+ * själv valde det.
+ */
+model MutedSource {
+  userId String
+  /// Normaliserad värd utan www, t.ex. "norran.se".
+  domain String
+
+  /// Rapporten som ledde hit, när tystningen kom den vägen. Vanlig sträng av
+  /// samma skäl som `ArticleReport.newsItemId`.
+  reportId String?
+
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, domain])
+}
+
+
+/// Vad admin gjort, och när.
+///
+/// Egen tabell utan främmande nyckel till `User`, av samma skäl som
+/// `ArticleReport` saknar en till `NewsItem`: loggen ska överleva det den
+/// handlar om. En kaskadradering av ett konto får inte radera spåret av att
+/// kontot fick gratis premium — det är precis då man vill kunna läsa det.
+///
+/// Skrivs bara av `lib/admin/auditLog.ts`, och bara efter att `requireAdmin`
+/// släppt igenom anroparen. Raderas aldrig av appen.
+model AdminAuditLog {
+  id String @id @default(cuid())
+
+  /// Adressen på den inloggade admin som utförde åtgärden.
+  actorEmail String
+
+  /// Maskinläsbar handling, t.ex. "comp.grant" eller "user.verify".
+  action String
+
+  /// Vem det gällde. Id:t kan peka på ett konto som sedan raderats — därför
+  /// sparas adressen bredvid, så att raden går att läsa ändå.
+  targetUserId String?
+  targetEmail  String?
+
+  /// Fritext för människor: vad som faktiskt sattes.
+  detail String?
+
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([targetUserId])
+}
